@@ -1,16 +1,19 @@
 Option Explicit
 
 ' ============================================================
-' ExportRipperI - v5
-' Ýêñïîðò F:M ñ ëèñòà "Ripper I" â ÎÄÈÍ îáùèé àðõèâ.
-' Èìÿ èñõîäíîé êíèãè íå âàæíî - àðõèâ òîëüêî ÄÎÏÈÑÛÂÀÅÒÑß.
+' ExportRipperI - v6
 '
-' v5: èñïðàâëåí Type mismatch íà øàãå find source sheet
-'     (áåçîïàñíûé ïîèñê ëèñòà + ThisWorkbook/ActiveWorkbook)
-' v4: Type mismatch ïðè ðàçáîðå Batch Id / spill
+' Экспорт F:M с листа "Ripper I" в ОДИН общий архив.
+' Имя исходной книги не важно - архив только ДОПИСЫВАЕТСЯ.
+'
+' v6: поиск листа без cast в Worksheet (Error 13 → «не найден»),
+'     ActiveWorkbook раньше ThisWorkbook (Personal.xlsb),
+'     нормализация имени + fallback по шапке F1/J1 / ActiveSheet
+' v5: Type mismatch на шаге find source sheet
+' v4: Type mismatch при разборе Batch Id / spill
 ' ============================================================
 
-Private Const MACRO_VERSION As String = "v5-append-2026-11-23"
+Private Const MACRO_VERSION As String = "v6-append-2026-11-30"
 
 Private Const DEST_PATH As String = "M:\PrimaryCC\iRipper\SourceDB\Production\7E_BATCH\7E_BATCH.xlsx"
 
@@ -26,10 +29,10 @@ Private Const DEST_BATCH_COL As Long = 5
 Private Const DEST_COL_COUNT As Long = 8
 
 Public Sub ExportUniquePackedBatches()
-    Dim srcWb As Workbook
-    Dim srcWs As Worksheet
-    Dim destWb As Workbook
-    Dim destWs As Worksheet
+    Dim srcWb As Object
+    Dim srcWs As Object
+    Dim destWb As Object
+    Dim destWs As Object
     Dim existing As Object
     Dim lastSrcRow As Long
     Dim lastDestRow As Long
@@ -65,26 +68,16 @@ Public Sub ExportUniquePackedBatches()
     Set srcWb = Nothing
     Set srcWs = Nothing
 
-    stepName = "resolve source workbook"
-    Set srcWb = ResolveSourceWorkbook(SOURCE_SHEET_NAME)
-
-    stepName = "find source sheet"
-    If srcWb Is Nothing Then
+    stepName = "resolve source sheet"
+    Set srcWs = ResolveSourceSheet(SOURCE_SHEET_NAME, srcWb)
+    If srcWs Is Nothing Or srcWb Is Nothing Then
+        sheetList = ListOpenWorkbookSheets()
         MsgBox "Version: " & MACRO_VERSION & vbCrLf & _
-               "Ëèñò """ & SOURCE_SHEET_NAME & """ íå íàéäåí" & vbCrLf & _
-               "íè â ThisWorkbook, íè â ActiveWorkbook." & vbCrLf & _
-               "Îòêðîéòå êíèãó ñ ëèñòîì Ripper I è çàïóñòèòå ñíîâà.", _
-               vbExclamation, "Export Ripper I"
-        GoTo CleanExit
-    End If
-
-    Set srcWs = FindSheetByName(srcWb, SOURCE_SHEET_NAME)
-    If srcWs Is Nothing Then
-        sheetList = ListWorksheetNames(srcWb)
-        MsgBox "Version: " & MACRO_VERSION & vbCrLf & _
-               "Ëèñò """ & SOURCE_SHEET_NAME & """ íå íàéäåí â êíèãå:" & vbCrLf & _
-               srcWb.Name & vbCrLf & vbCrLf & _
-               "Äîñòóïíûå ëèñòû:" & vbCrLf & sheetList, _
+               "Лист """ & SOURCE_SHEET_NAME & """ не найден" & vbCrLf & _
+               "(искали в ActiveWorkbook, ThisWorkbook и всех открытых книгах;" & vbCrLf & _
+               "также по шапке Packed batch / Batch Id)." & vbCrLf & vbCrLf & _
+               "Откройте книгу с данными Ripper I и сделайте её активной." & vbCrLf & vbCrLf & _
+               "Открытые листы:" & vbCrLf & sheetList, _
                vbExclamation, "Export Ripper I"
         GoTo CleanExit
     End If
@@ -93,7 +86,8 @@ Public Sub ExportUniquePackedBatches()
     lastSrcRow = LastNonEmptyRow(srcWs, COL_FIRST, COL_LAST)
     If lastSrcRow < 2 Then
         MsgBox "Version: " & MACRO_VERSION & vbCrLf & _
-               "Íåò äàííûõ íà ëèñòå """ & SOURCE_SHEET_NAME & """.", _
+               "Нет данных на листе """ & CStr(srcWs.Name) & """" & vbCrLf & _
+               "в книге: " & srcWb.Name, _
                vbInformation, "Export Ripper I"
         GoTo CleanExit
     End If
@@ -141,14 +135,14 @@ Public Sub ExportUniquePackedBatches()
 
                 If destRow <= rowsBefore And rowsBefore > 1 Then
                     Err.Raise vbObjectError + 1, "ExportUniquePackedBatches", _
-                              "Çàùèòà: ïîïûòêà çàïèñè â çàíÿòóþ ñòðîêó " & destRow & _
-                              " (â àðõèâå óæå " & rowsBefore & " ñòðîê). Îïåðàöèÿ îòìåíåíà."
+                              "Защита: попытка записи в занятую строку " & destRow & _
+                              " (в архиве уже " & rowsBefore & " строк). Операция отменена."
                 End If
 
                 If Not IsBlankCell(CellValueScalar(destWs.Cells(destRow, 1))) Or _
                    Not IsBlankCell(CellValueScalar(destWs.Cells(destRow, DEST_BATCH_COL))) Then
                     Err.Raise vbObjectError + 2, "ExportUniquePackedBatches", _
-                              "Çàùèòà: ñòðîêà " & destRow & " â àðõèâå íå ïóñòàÿ. Îïåðàöèÿ îòìåíåíà."
+                              "Защита: строка " & destRow & " в архиве не пустая. Операция отменена."
                 End If
 
                 CopyRowAsValues srcWs, r, destWs, destRow
@@ -161,21 +155,22 @@ Public Sub ExportUniquePackedBatches()
     stepName = "verify row count"
     If LastNonEmptyRow(destWs, 1, DEST_COL_COUNT) < rowsBefore Then
         Err.Raise vbObjectError + 3, "ExportUniquePackedBatches", _
-                  "Çàùèòà: ÷èñëî ñòðîê â àðõèâå óìåíüøèëîñü. Ñîõðàíåíèå îòìåíåíî."
+                  "Защита: число строк в архиве уменьшилось. Сохранение отменено."
     End If
 
     stepName = "save archive"
     destWb.Save
 
     MsgBox "Version: " & MACRO_VERSION & vbCrLf & _
-           "Ðåæèì: òîëüêî äîçàïèñü (áåç ïåðåçàïèñè)" & vbCrLf & _
-           "Èñõîäíàÿ êíèãà: " & srcWb.Name & vbCrLf & _
-           "Ñòðîê â àðõèâå äî: " & rowsBefore & vbCrLf & _
-           "Äîáàâëåíî: " & added & vbCrLf & _
-           "Ïðîïóùåíî (ïóñòî): " & skippedEmpty & vbCrLf & _
-           "Ïðîïóùåíî (äóáëèêàò Batch Id): " & skippedDup & vbCrLf & _
-           "Ñòðîê â àðõèâå ïîñëå: " & LastNonEmptyRow(destWs, 1, DEST_COL_COUNT) & vbCrLf & _
-           "Àðõèâ: " & destWb.fullName, _
+           "Режим: только дозапись (без перезаписи)" & vbCrLf & _
+           "Исходная книга: " & srcWb.Name & vbCrLf & _
+           "Исходный лист: " & CStr(srcWs.Name) & vbCrLf & _
+           "Строк в архиве до: " & rowsBefore & vbCrLf & _
+           "Добавлено: " & added & vbCrLf & _
+           "Пропущено (пусто): " & skippedEmpty & vbCrLf & _
+           "Пропущено (дубликат Batch Id): " & skippedDup & vbCrLf & _
+           "Строк в архиве после: " & LastNonEmptyRow(destWs, 1, DEST_COL_COUNT) & vbCrLf & _
+           "Архив: " & destWb.FullName, _
            vbInformation, "Export Ripper I"
 
 CleanExit:
@@ -183,11 +178,11 @@ CleanExit:
     If weOpenedDest Then
         If Not destWb Is Nothing Then
             If Not srcWb Is Nothing Then
-                If StrComp(CStr(destWb.fullName), CStr(srcWb.fullName), vbTextCompare) <> 0 Then
-                    destWb.Close saveChanges:=False
+                If StrComp(CStr(destWb.FullName), CStr(srcWb.FullName), vbTextCompare) <> 0 Then
+                    destWb.Close SaveChanges:=False
                 End If
             Else
-                destWb.Close saveChanges:=False
+                destWb.Close SaveChanges:=False
             End If
         End If
     End If
@@ -204,11 +199,11 @@ CleanFail:
     If weOpenedDest Then
         If Not destWb Is Nothing Then
             If Not srcWb Is Nothing Then
-                If StrComp(CStr(destWb.fullName), CStr(srcWb.fullName), vbTextCompare) <> 0 Then
-                    destWb.Close saveChanges:=False
+                If StrComp(CStr(destWb.FullName), CStr(srcWb.FullName), vbTextCompare) <> 0 Then
+                    destWb.Close SaveChanges:=False
                 End If
             Else
-                destWb.Close saveChanges:=False
+                destWb.Close SaveChanges:=False
             End If
         End If
     End If
@@ -217,113 +212,321 @@ CleanFail:
     Application.Calculation = calcMode
     Application.ScreenUpdating = screenWasUpdating
     MsgBox "Version: " & MACRO_VERSION & vbCrLf & _
-           "Øàã: " & stepName & vbCrLf & _
-           "Îøèáêà VBA " & errNum & ": " & errDesc, vbCritical, "Export Ripper I"
+           "Шаг: " & stepName & vbCrLf & _
+           "Ошибка VBA " & errNum & ": " & errDesc, vbCritical, "Export Ripper I"
 End Sub
 
-' ======================== Ïîèñê ëèñòà (áåç For Each Worksheet) ========================
+' ======================== Поиск листа (Object, без cast в Worksheet) ========================
 
-' ThisWorkbook, çàòåì ActiveWorkbook - ìàêðîñ ìîæåò æèòü íå â òîé æå êíèãå
-Private Function ResolveSourceWorkbook(ByVal sheetName As String) As Workbook
-    Dim wb As Workbook
-    Dim ws As Worksheet
+' Возвращает лист-источник; outWb — книга, в которой он найден.
+' Порядок: ActiveWorkbook → ThisWorkbook → все открытые (архив пропускаем).
+Private Function ResolveSourceSheet(ByVal sheetName As String, ByRef outWb As Object) As Object
+    Dim wb As Object
+    Dim ws As Object
+    Dim i As Long
+    Dim n As Long
 
-    Set ResolveSourceWorkbook = Nothing
+    Set ResolveSourceSheet = Nothing
+    Set outWb = Nothing
 
-    On Error Resume Next
-    Set wb = ThisWorkbook
-    On Error GoTo 0
-    If Not wb Is Nothing Then
-        Set ws = FindSheetByName(wb, sheetName)
-        If Not ws Is Nothing Then
-            Set ResolveSourceWorkbook = wb
-            Exit Function
-        End If
-    End If
-
+    ' 1) ActiveWorkbook — видимая книга данных (макрос часто в PERSONAL.XLSB)
     Set wb = Nothing
     On Error Resume Next
     Set wb = Application.ActiveWorkbook
     On Error GoTo 0
-    If Not wb Is Nothing Then
-        Set ws = FindSheetByName(wb, sheetName)
-        If Not ws Is Nothing Then
-            Set ResolveSourceWorkbook = wb
-            Exit Function
-        End If
+    If TryResolveInWorkbook(wb, sheetName, True, outWb, ws) Then
+        Set ResolveSourceSheet = ws
+        Exit Function
     End If
 
-    ' Ïîñëåäíèé øàíñ: ëþáàÿ îòêðûòàÿ êíèãà ñ íóæíûì ëèñòîì
+    ' 2) ThisWorkbook — макрос может жить в самой книге с данными
+    Set wb = Nothing
     On Error Resume Next
-    For Each wb In Application.Workbooks
-        Set ws = FindSheetByName(wb, sheetName)
-        If Not ws Is Nothing Then
-            Set ResolveSourceWorkbook = wb
+    Set wb = ThisWorkbook
+    On Error GoTo 0
+    If TryResolveInWorkbook(wb, sheetName, False, outWb, ws) Then
+        Set ResolveSourceSheet = ws
+        Exit Function
+    End If
+
+    ' 3) Любая открытая книга (индексный обход Object — без For Each Workbook)
+    n = 0
+    On Error Resume Next
+    n = Application.Workbooks.Count
+    On Error GoTo 0
+    For i = 1 To n
+        Set wb = Nothing
+        On Error Resume Next
+        Set wb = Application.Workbooks(i)
+        On Error GoTo 0
+        If TryResolveInWorkbook(wb, sheetName, False, outWb, ws) Then
+            Set ResolveSourceSheet = ws
             Exit Function
         End If
-    Next wb
-    On Error GoTo 0
+    Next i
 End Function
 
-' Ïðÿìîé äîñòóï ïî èìåíè + îáõîä ïî èíäåêñó ÷åðåç Object (áåç typed For Each)
-Private Function FindSheetByName(ByVal wb As Workbook, ByVal sheetName As String) As Worksheet
-    Dim ws As Worksheet
+Private Function TryResolveInWorkbook(ByVal wb As Object, _
+                                      ByVal sheetName As String, _
+                                      ByVal allowActiveSheetFallback As Boolean, _
+                                      ByRef outWb As Object, _
+                                      ByRef outWs As Object) As Boolean
+    Dim ws As Object
+
+    TryResolveInWorkbook = False
+    Set outWs = Nothing
+    If wb Is Nothing Then Exit Function
+    If IsArchiveWorkbook(wb) Then Exit Function
+
+    Set ws = FindSheetByName(wb, sheetName)
+    If ws Is Nothing Then Set ws = FindSheetByHeader(wb)
+
+    If ws Is Nothing And allowActiveSheetFallback Then
+        Set ws = Nothing
+        On Error Resume Next
+        Set ws = wb.ActiveSheet
+        On Error GoTo 0
+        If Not LooksLikeRipperSourceSheet(ws) Then Set ws = Nothing
+    End If
+
+    If ws Is Nothing Then Exit Function
+
+    Set outWb = wb
+    Set outWs = ws
+    TryResolveInWorkbook = True
+End Function
+
+' Прямой доступ + обход по индексу через Object (без typed Worksheet / Error 13)
+Private Function FindSheetByName(ByVal wb As Object, ByVal sheetName As String) As Object
     Dim sh As Object
     Dim i As Long
-    Dim target As String
+    Dim count As Long
+    Dim targetKey As String
     Dim nm As String
 
     Set FindSheetByName = Nothing
     If wb Is Nothing Then Exit Function
 
-    target = Trim$(sheetName)
-    If Len(target) = 0 Then Exit Function
+    targetKey = NormalizeSheetKey(sheetName)
+    If Len(targetKey) = 0 Then Exit Function
 
-    ' 1) Ïðÿìîé äîñòóï - Excel èùåò áåç ó÷¸òà ðåãèñòðà
-    Set ws = Nothing
+    ' 1) Прямой доступ — результат остаётся Object (не Worksheet)
+    Set sh = Nothing
     On Error Resume Next
-    Set ws = wb.Worksheets(target)
+    Set sh = wb.Worksheets(sheetName)
+    If sh Is Nothing Then Set sh = wb.Sheets(sheetName)
     On Error GoTo 0
-    If Not ws Is Nothing Then
-        Set FindSheetByName = ws
-        Exit Function
+    If Not sh Is Nothing Then
+        If IsExcelWorksheet(sh) Then
+            If SheetNameMatchesTarget(CStr(sh.Name), targetKey) Then
+                Set FindSheetByName = sh
+                Exit Function
+            End If
+        End If
     End If
 
-    ' 2) Îáõîä ïî èíäåêñó áåç For Each ws As Worksheet (äàâàë Error 13)
+    ' 2) Обход по индексу + нормализованное / нечёткое сравнение имени
+    count = 0
     On Error Resume Next
-    For i = 1 To wb.Worksheets.count
+    count = wb.Worksheets.Count
+    On Error GoTo 0
+
+    For i = 1 To count
         Set sh = Nothing
+        On Error Resume Next
         Set sh = wb.Worksheets(i)
+        On Error GoTo 0
         If Not sh Is Nothing Then
             nm = vbNullString
+            On Error Resume Next
             nm = CStr(sh.Name)
-            If StrComp(Trim$(nm), target, vbTextCompare) = 0 Then
-                Set ws = Nothing
-                Set ws = sh
-                If Not ws Is Nothing Then
-                    Set FindSheetByName = ws
-                    On Error GoTo 0
+            On Error GoTo 0
+            If SheetNameMatchesTarget(nm, targetKey) Then
+                Set FindSheetByName = sh
+                Exit Function
+            End If
+        End If
+    Next i
+End Function
+
+Private Function FindSheetByHeader(ByVal wb As Object) As Object
+    Dim sh As Object
+    Dim i As Long
+    Dim count As Long
+    Dim nm As String
+
+    Set FindSheetByHeader = Nothing
+    If wb Is Nothing Then Exit Function
+
+    count = 0
+    On Error Resume Next
+    count = wb.Worksheets.Count
+    On Error GoTo 0
+
+    For i = 1 To count
+        Set sh = Nothing
+        On Error Resume Next
+        Set sh = wb.Worksheets(i)
+        On Error GoTo 0
+        If Not sh Is Nothing Then
+            nm = vbNullString
+            On Error Resume Next
+            nm = CStr(sh.Name)
+            On Error GoTo 0
+            ' Не берём backup / yield / db_* даже если шапка похожа
+            If Not IsExcludedRipperSheetName(nm) Then
+                If LooksLikeRipperSourceSheet(sh) Then
+                    Set FindSheetByHeader = sh
                     Exit Function
                 End If
             End If
         End If
     Next i
-    On Error GoTo 0
 End Function
 
-Private Function ListWorksheetNames(ByVal wb As Workbook) As String
+Private Function LooksLikeRipperSourceSheet(ByVal ws As Object) As Boolean
+    Dim hPacked As String
+    Dim hBatch As String
+
+    LooksLikeRipperSourceSheet = False
+    If ws Is Nothing Then Exit Function
+    If Not IsExcelWorksheet(ws) Then Exit Function
+
+    On Error Resume Next
+    hPacked = NormalizeSheetKey(CStr(CellValueScalar(ws.Cells(1, COL_PACKED)) & ""))
+    hBatch = NormalizeSheetKey(CStr(CellValueScalar(ws.Cells(1, COL_BATCH)) & ""))
+    On Error GoTo 0
+
+    LooksLikeRipperSourceSheet = (hPacked = "packed batch" And hBatch = "batch id")
+End Function
+
+Private Function SheetNameMatchesTarget(ByVal actualName As String, ByVal targetKey As String) As Boolean
+    Dim key As String
+
+    SheetNameMatchesTarget = False
+    key = NormalizeSheetKey(actualName)
+    If Len(key) = 0 Then Exit Function
+    If IsExcludedRipperSheetName(actualName) Then Exit Function
+
+    If key = targetKey Then
+        SheetNameMatchesTarget = True
+        Exit Function
+    End If
+
+    ' Частые варианты вкладки источника для "Ripper I"
+    If targetKey = "ripper i" Then
+        If key = "ripper1" Or key = "ripperi" Then
+            SheetNameMatchesTarget = True
+        End If
+    End If
+End Function
+
+Private Function IsExcludedRipperSheetName(ByVal actualName As String) As Boolean
+    Dim key As String
+    key = NormalizeSheetKey(actualName)
+    If InStr(1, key, "backup", vbBinaryCompare) > 0 Then
+        IsExcludedRipperSheetName = True
+    ElseIf InStr(1, key, "yield", vbBinaryCompare) > 0 Then
+        IsExcludedRipperSheetName = True
+    ElseIf Left$(key, 3) = "db_" Then
+        IsExcludedRipperSheetName = True
+    Else
+        IsExcludedRipperSheetName = False
+    End If
+End Function
+
+' Trim + NBSP + кириллическая І/і → латиница, схлопывание пробелов, LCase
+Private Function NormalizeSheetKey(ByVal s As String) As String
+    Dim t As String
+    Dim i As Long
+    Dim ch As String
+    Dim prevSpace As Boolean
+    Dim out As String
+
+    t = Trim$(s & "")
+    t = Replace(t, Chr$(160), " ")
+    On Error Resume Next
+    t = Replace(t, ChrW(&H406), "I")   ' Cyrillic capital І
+    t = Replace(t, ChrW(&H456), "i")   ' Cyrillic small і
+    On Error GoTo 0
+
+    out = ""
+    prevSpace = False
+    For i = 1 To Len(t)
+        ch = Mid$(t, i, 1)
+        If ch = " " Or ch = vbTab Then
+            If Not prevSpace Then out = out & " "
+            prevSpace = True
+        Else
+            out = out & ch
+            prevSpace = False
+        End If
+    Next i
+
+    NormalizeSheetKey = LCase$(Trim$(out))
+End Function
+
+Private Function IsExcelWorksheet(ByVal sh As Object) As Boolean
+    Dim tn As String
+    On Error Resume Next
+    tn = TypeName(sh)
+    On Error GoTo 0
+    IsExcelWorksheet = (StrComp(tn, "Worksheet", vbTextCompare) = 0)
+End Function
+
+Private Function IsArchiveWorkbook(ByVal wb As Object) As Boolean
+    Dim fullName As String
+    Dim target As String
+    Dim targetName As String
+    Dim targetFolder As String
+    Dim openFolder As String
+
+    IsArchiveWorkbook = False
+    If wb Is Nothing Then Exit Function
+
+    fullName = vbNullString
+    On Error Resume Next
+    fullName = CStr(wb.FullName)
+    On Error GoTo 0
+    If Len(fullName) = 0 Then Exit Function
+
+    target = UCase$(NormalizePath(DEST_PATH))
+    targetName = UCase$(FileNameOnly(DEST_PATH))
+    targetFolder = UCase$(ParentFolderPath(DEST_PATH))
+
+    If UCase$(NormalizePath(fullName)) = target Then
+        IsArchiveWorkbook = True
+        Exit Function
+    End If
+
+    If UCase$(FileNameOnly(fullName)) = targetName Then
+        openFolder = UCase$(ParentFolderPath(fullName))
+        If Len(targetFolder) > 0 And openFolder = targetFolder Then
+            IsArchiveWorkbook = True
+        End If
+    End If
+End Function
+
+Private Function ListWorksheetNames(ByVal wb As Object) As String
     Dim i As Long
     Dim sh As Object
     Dim nm As String
     Dim acc As String
+    Dim count As Long
 
     acc = ""
+    count = 0
     On Error Resume Next
-    For i = 1 To wb.Worksheets.count
+    count = wb.Worksheets.Count
+    On Error GoTo 0
+
+    For i = 1 To count
         Set sh = Nothing
         nm = vbNullString
+        On Error Resume Next
         Set sh = wb.Worksheets(i)
         nm = CStr(sh.Name)
+        On Error GoTo 0
         If Len(nm) > 0 Then
             If Len(acc) = 0 Then
                 acc = "- " & nm
@@ -332,18 +535,49 @@ Private Function ListWorksheetNames(ByVal wb As Workbook) As String
             End If
         End If
     Next i
-    On Error GoTo 0
 
-    If Len(acc) = 0 Then acc = "(íåò ëèñòîâ)"
+    If Len(acc) = 0 Then acc = "(нет листов)"
     ListWorksheetNames = acc
 End Function
 
-' ======================== Àðõèâ ========================
+Private Function ListOpenWorkbookSheets() As String
+    Dim i As Long
+    Dim n As Long
+    Dim wb As Object
+    Dim acc As String
+    Dim block As String
+
+    acc = ""
+    n = 0
+    On Error Resume Next
+    n = Application.Workbooks.Count
+    On Error GoTo 0
+
+    For i = 1 To n
+        Set wb = Nothing
+        On Error Resume Next
+        Set wb = Application.Workbooks(i)
+        On Error GoTo 0
+        If Not wb Is Nothing Then
+            block = wb.Name & ":" & vbCrLf & ListWorksheetNames(wb)
+            If Len(acc) = 0 Then
+                acc = block
+            Else
+                acc = acc & vbCrLf & vbCrLf & block
+            End If
+        End If
+    Next i
+
+    If Len(acc) = 0 Then acc = "(нет открытых книг)"
+    ListOpenWorkbookSheets = acc
+End Function
+
+' ======================== Архив ========================
 
 Private Function OpenArchiveAppendOnly(ByVal path As String, _
                                        ByRef createdNew As Boolean, _
-                                       ByRef weOpened As Boolean) As Workbook
-    Dim wb As Workbook
+                                       ByRef weOpened As Boolean) As Object
+    Dim wb As Object
     Dim fso As Object
     Dim normalized As String
     Dim openErr As Long
@@ -379,15 +613,15 @@ Private Function OpenArchiveAppendOnly(ByVal path As String, _
 
     If FileExistsOnDisk(normalized, fso) Then
         Err.Raise vbObjectError + 10, "OpenArchiveAppendOnly", _
-                  "Àðõèâ ñóùåñòâóåò, íî íå óäàëîñü îòêðûòü:" & vbCrLf & normalized & vbCrLf & _
-                  openDesc & vbCrLf & "Ïåðåçàïèñü çàïðåùåíà."
+                  "Архив существует, но не удалось открыть:" & vbCrLf & normalized & vbCrLf & _
+                  openDesc & vbCrLf & "Перезапись запрещена."
     End If
 
     EnsureParentFolder normalized, fso
 
     If FileExistsOnDisk(normalized, fso) Then
         Err.Raise vbObjectError + 11, "OpenArchiveAppendOnly", _
-                  "Àðõèâ ïîÿâèëñÿ íà äèñêå. Ïåðåçàïèñü çàïðåùåíà:" & vbCrLf & normalized
+                  "Архив появился на диске. Перезапись запрещена:" & vbCrLf & normalized
     End If
 
     Set wb = Workbooks.Add(xlWBATWorksheet)
@@ -404,42 +638,53 @@ SaveFail:
     openErr = Err.Number
     openDesc = Err.Description
     On Error Resume Next
-    wb.Close saveChanges:=False
+    wb.Close SaveChanges:=False
     On Error GoTo 0
     Err.Raise openErr, "OpenArchiveAppendOnly", _
-              "Íå óäàëîñü ñîçäàòü àðõèâ: " & normalized & vbCrLf & openDesc
+              "Не удалось создать архив: " & normalized & vbCrLf & openDesc
 End Function
 
-Private Function FindOpenWorkbookByPath(ByVal path As String) As Workbook
-    Dim wb As Workbook
+Private Function FindOpenWorkbookByPath(ByVal path As String) As Object
+    Dim wb As Object
     Dim fullName As String
     Dim target As String
     Dim targetName As String
+    Dim targetFolder As String
+    Dim openFolder As String
+    Dim i As Long
+    Dim n As Long
 
     target = UCase$(NormalizePath(path))
     targetName = UCase$(FileNameOnly(path))
+    targetFolder = UCase$(ParentFolderPath(path))
     Set FindOpenWorkbookByPath = Nothing
 
+    n = 0
     On Error Resume Next
-    For Each wb In Application.Workbooks
+    n = Application.Workbooks.Count
+    On Error GoTo 0
+
+    For i = 1 To n
+        Set wb = Nothing
         fullName = vbNullString
-        fullName = wb.fullName
-        If Len(fullName) > 0 Then
+        On Error Resume Next
+        Set wb = Application.Workbooks(i)
+        fullName = wb.FullName
+        On Error GoTo 0
+        If Not wb Is Nothing And Len(fullName) > 0 Then
             If UCase$(NormalizePath(fullName)) = target Then
                 Set FindOpenWorkbookByPath = wb
-                On Error GoTo 0
                 Exit Function
             End If
             If UCase$(FileNameOnly(fullName)) = targetName Then
-                If InStr(1, UCase$(NormalizePath(fullName)), "\AUTO\IRIPPER\", vbBinaryCompare) > 0 Then
+                openFolder = UCase$(ParentFolderPath(fullName))
+                If Len(targetFolder) > 0 And openFolder = targetFolder Then
                     Set FindOpenWorkbookByPath = wb
-                    On Error GoTo 0
                     Exit Function
                 End If
             End If
         End If
-    Next wb
-    On Error GoTo 0
+    Next i
 End Function
 
 Private Function FileExistsOnDisk(ByVal path As String, ByVal fso As Object) As Boolean
@@ -469,18 +714,45 @@ Private Function FileNameOnly(ByVal path As String) As String
     End If
 End Function
 
+Private Function ParentFolderPath(ByVal path As String) As String
+    Dim p As String
+    Dim pos As Long
+    p = NormalizePath(path)
+    pos = InStrRev(p, "\")
+    If pos > 1 Then
+        ParentFolderPath = Left$(p, pos - 1)
+    Else
+        ParentFolderPath = ""
+    End If
+End Function
+
+' Создаёт вложенные папки (M:\...\7E_BATCH\...) по уровням
 Private Sub EnsureParentFolder(ByVal path As String, ByVal fso As Object)
     Dim folder As String
-    folder = fso.GetParentFolderName(path)
+    folder = fso.GetParentFolderName(NormalizePath(path))
     If Len(folder) = 0 Then Exit Sub
-    If Not fso.FolderExists(folder) Then
-        fso.CreateFolder folder
-    End If
+    EnsureFolderTree folder, fso
 End Sub
 
-Private Function EnsureDestSheet(ByVal wb As Workbook, ByVal sheetName As String) As Worksheet
-    Dim ws As Worksheet
-    Dim firstWs As Worksheet
+Private Sub EnsureFolderTree(ByVal folder As String, ByVal fso As Object)
+    Dim parent As String
+    If Len(folder) = 0 Then Exit Sub
+    If fso.FolderExists(folder) Then Exit Sub
+
+    parent = fso.GetParentFolderName(folder)
+    If Len(parent) > 0 Then
+        If Not fso.FolderExists(parent) Then EnsureFolderTree parent, fso
+    End If
+
+    On Error Resume Next
+    If Not fso.FolderExists(folder) Then fso.CreateFolder folder
+    On Error GoTo 0
+End Sub
+
+Private Function EnsureDestSheet(ByVal wb As Object, ByVal sheetName As String) As Object
+    Dim ws As Object
+    Dim firstWs As Object
+    Dim added As Object
 
     Set ws = FindSheetByName(wb, sheetName)
     If ws Is Nothing Then
@@ -490,7 +762,7 @@ Private Function EnsureDestSheet(ByVal wb As Workbook, ByVal sheetName As String
         On Error GoTo 0
 
         If Not firstWs Is Nothing Then
-            If wb.Worksheets.count = 1 And LastNonEmptyRow(firstWs, 1, DEST_COL_COUNT) < 1 Then
+            If wb.Worksheets.Count = 1 And LastNonEmptyRow(firstWs, 1, DEST_COL_COUNT) < 1 Then
                 On Error Resume Next
                 firstWs.Name = sheetName
                 On Error GoTo 0
@@ -499,20 +771,23 @@ Private Function EnsureDestSheet(ByVal wb As Workbook, ByVal sheetName As String
         End If
 
         If ws Is Nothing Then
-            Set ws = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.count))
+            Set added = Nothing
             On Error Resume Next
-            ws.Name = sheetName
+            Set added = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
+            If Not added Is Nothing Then added.Name = sheetName
             On Error GoTo 0
+            Set ws = added
+            If ws Is Nothing Then Set ws = FindSheetByName(wb, sheetName)
         End If
     End If
     Set EnsureDestSheet = ws
 End Function
 
-' ======================== Ñòðîêè / çíà÷åíèÿ ========================
+' ======================== Строки / значения ========================
 
-Private Function LastNonEmptyRow(ByVal ws As Worksheet, ByVal colFrom As Long, ByVal colTo As Long) As Long
-    Dim rng As Range
-    Dim area As Range
+Private Function LastNonEmptyRow(ByVal ws As Object, ByVal colFrom As Long, ByVal colTo As Long) As Long
+    Dim rng As Object
+    Dim area As Object
     Dim lastRow As Long
     Dim c As Long
     Dim found As Long
@@ -524,7 +799,7 @@ Private Function LastNonEmptyRow(ByVal ws As Worksheet, ByVal colFrom As Long, B
     End If
 
     On Error Resume Next
-    Set rng = ws.Range(ws.Cells(1, colFrom), ws.Cells(ws.rows.count, colTo)).Find( _
+    Set rng = ws.Range(ws.Cells(1, colFrom), ws.Cells(ws.Rows.Count, colTo)).Find( _
                 What:="*", _
                 LookIn:=xlFormulas, _
                 LookAt:=xlPart, _
@@ -536,7 +811,7 @@ Private Function LastNonEmptyRow(ByVal ws As Worksheet, ByVal colFrom As Long, B
     If Not rng Is Nothing Then lastRow = rng.Row
 
     For c = colFrom To colTo
-        found = ws.Cells(ws.rows.count, c).End(xlUp).Row
+        found = ws.Cells(ws.Rows.Count, c).End(xlUp).Row
         If Not IsBlankCell(CellValueScalar(ws.Cells(found, c))) Then
             If found > lastRow Then lastRow = found
         End If
@@ -546,7 +821,7 @@ Private Function LastNonEmptyRow(ByVal ws As Worksheet, ByVal colFrom As Long, B
     Set area = ws.UsedRange
     On Error GoTo 0
     If Not area Is Nothing Then
-        found = area.Row + area.rows.count - 1
+        found = area.Row + area.Rows.Count - 1
         If found > lastRow Then
             For c = colFrom To colTo
                 If Not IsBlankCell(CellValueScalar(ws.Cells(found, c))) Then
@@ -560,26 +835,26 @@ Private Function LastNonEmptyRow(ByVal ws As Worksheet, ByVal colFrom As Long, B
     LastNonEmptyRow = lastRow
 End Function
 
-Private Function NextEmptyArchiveRow(ByVal ws As Worksheet, ByVal afterRow As Long) As Long
+Private Function NextEmptyArchiveRow(ByVal ws As Object, ByVal afterRow As Long) As Long
     Dim r As Long
     r = afterRow + 1
     If r < 2 Then r = 2
     Do While Not IsBlankCell(CellValueScalar(ws.Cells(r, 1))) Or _
              Not IsBlankCell(CellValueScalar(ws.Cells(r, DEST_BATCH_COL)))
         r = r + 1
-        If r >= ws.rows.count Then
-            Err.Raise vbObjectError + 12, "NextEmptyArchiveRow", "Íåò ñâîáîäíûõ ñòðîê â àðõèâå."
+        If r >= ws.Rows.Count Then
+            Err.Raise vbObjectError + 12, "NextEmptyArchiveRow", "Нет свободных строк в архиве."
         End If
     Loop
     NextEmptyArchiveRow = r
 End Function
 
-Private Sub CopyHeaderAsValues(ByVal srcWs As Worksheet, ByVal destWs As Worksheet)
+Private Sub CopyHeaderAsValues(ByVal srcWs As Object, ByVal destWs As Object)
     CopyRowAsValues srcWs, 1, destWs, 1
 End Sub
 
-Private Sub CopyRowAsValues(ByVal srcWs As Worksheet, ByVal srcRow As Long, _
-                            ByVal destWs As Worksheet, ByVal destRow As Long)
+Private Sub CopyRowAsValues(ByVal srcWs As Object, ByVal srcRow As Long, _
+                            ByVal destWs As Object, ByVal destRow As Long)
     Dim c As Long
     Dim v As Variant
     For c = 0 To DEST_COL_COUNT - 1
@@ -598,7 +873,7 @@ Private Sub CopyRowAsValues(ByVal srcWs As Worksheet, ByVal srcRow As Long, _
     Next c
 End Sub
 
-Private Function BuildBatchIdMap(ByVal ws As Worksheet, ByVal lastRow As Long) As Object
+Private Function BuildBatchIdMap(ByVal ws As Object, ByVal lastRow As Long) As Object
     Dim dict As Object
     Dim r As Long
     Dim key As String
@@ -618,7 +893,7 @@ Private Function BuildBatchIdMap(ByVal ws As Worksheet, ByVal lastRow As Long) A
     Set BuildBatchIdMap = dict
 End Function
 
-Private Function CellValueScalar(ByVal cell As Range) As Variant
+Private Function CellValueScalar(ByVal cell As Object) As Variant
     Dim v As Variant
     On Error GoTo FailSafe
     v = cell.Value2
@@ -704,4 +979,3 @@ FailSafe:
     If Err.Number <> 0 Then NormalizeBatchId = ""
     On Error GoTo 0
 End Function
-
